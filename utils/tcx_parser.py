@@ -1,6 +1,8 @@
 import xml.etree.ElementTree as ET
 from datetime import datetime
 
+from defusedxml.ElementTree import parse as safe_xml_parse
+
 
 def parse_tcx(file_obj):
     """
@@ -16,7 +18,7 @@ def parse_tcx(file_obj):
     """
 
     try:
-        tree = ET.parse(file_obj)
+        tree = safe_xml_parse(file_obj)
         root = tree.getroot()
     except Exception:
         return None

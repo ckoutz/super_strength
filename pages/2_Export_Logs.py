@@ -1,8 +1,32 @@
+import ast
+import json
 import pandas as pd
 import streamlit as st
 from datetime import date, timedelta
 
 from utils.hypertrophy import load_log as load_training_log
+
+
+def parse_list_field(val):
+    if not isinstance(val, str):
+        return []
+
+    s = val.strip()
+    if s == "":
+        return []
+
+    if s.startswith("[") and s.endswith("]"):
+        try:
+            parsed = json.loads(s)
+            return parsed if isinstance(parsed, list) else []
+        except Exception:
+            pass
+
+    try:
+        parsed = ast.literal_eval(s)
+        return parsed if isinstance(parsed, list) else []
+    except Exception:
+        return []
 
 
 # -----------------------------------------------------
@@ -104,8 +128,8 @@ st.download_button(
 st.header("3. Quick Summary (beta)")
 
 # Basic metrics (can expand later)
-total_cardio = filtered["cardio_sessions"].apply(lambda x: len(eval(x)) if isinstance(x, str) and x.strip() else 0).sum()
-total_strength = filtered["strength_block"].apply(lambda x: len(eval(x)) if isinstance(x, str) and x.strip() else 0).sum()
+total_cardio = filtered["cardio_sessions"].apply(lambda x: len(parse_list_field(x))).sum()
+total_strength = filtered["strength_block"].apply(lambda x: len(parse_list_field(x))).sum()
 
 colA, colB = st.columns(2)
 colA.metric("Strength Exercises Logged", total_strength)

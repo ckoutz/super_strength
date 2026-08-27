@@ -4,3 +4,4 @@ numpy>=1.26
 lxml>=5.0
 streamlit-sortables
 
+defusedxml>=0.7.1
