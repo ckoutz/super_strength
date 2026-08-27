@@ -1,4 +1,5 @@
 import ast
+import json
 from datetime import date
 from typing import Dict, Any, List, Optional
 
@@ -6,7 +7,7 @@ import streamlit as st
 
 from utils.load_json import load_workouts, load_exercises, load_phases
 from utils.get_today_plan import get_today_plan
-from utils.tcx_parser import load_tcx_from_upload
+from utils.tcx_parser import load_tcx_from_upload, TCXParseError
 from utils.hypertrophy import (
     get_hypertrophy_suggestions,
     load_log as load_training_log,
@@ -104,11 +105,11 @@ def default_duration_minutes(raw) -> int:
             low, _ = s.split("-", 1)
             try:
                 return int(low.strip())
-            except Exception:
+            except ValueError:
                 return 0
         try:
             return int(s.strip())
-        except Exception:
+        except ValueError:
             return 0
     return 0
 
@@ -156,24 +157,27 @@ def cardio_workout_ids() -> List[str]:
     return ids
 
 
-def parse_strength_block_from_log(str_block_str: str) -> List[Dict[str, Any]]:
-    if not isinstance(str_block_str, str) or not str_block_str.strip():
+def _parse_logged_list(raw: str, field: str) -> List[Dict[str, Any]]:
+    """Parse a saved list column (JSON or Python repr), warning on corrupt data."""
+    if not isinstance(raw, str) or not raw.strip():
         return []
     try:
-        data = ast.literal_eval(str_block_str)
-        return data if isinstance(data, list) else []
-    except Exception:
-        return []
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        try:
+            data = ast.literal_eval(raw)
+        except (ValueError, SyntaxError):
+            st.warning(f"Saved '{field}' data for this day is corrupt and was ignored.")
+            return []
+    return data if isinstance(data, list) else []
+
+
+def parse_strength_block_from_log(str_block_str: str) -> List[Dict[str, Any]]:
+    return _parse_logged_list(str_block_str, "strength_block")
 
 
 def parse_cardio_sessions_from_log(cardio_str: str) -> List[Dict[str, Any]]:
-    if not isinstance(cardio_str, str) or not cardio_str.strip():
-        return []
-    try:
-        data = ast.literal_eval(cardio_str)
-        return data if isinstance(data, list) else []
-    except Exception:
-        return []
+    return _parse_logged_list(cardio_str, "cardio_sessions")
 
 
 def load_existing_day(selected_date: date) -> Optional[Dict[str, Any]]:
@@ -411,7 +415,7 @@ def render_strength_exercise_block(
             if value_str in ["", "nan", "none"]:
                 return default
             return int(float(value))
-        except Exception:
+        except (TypeError, ValueError):
             return default
 
 
@@ -556,7 +560,11 @@ def render_cardio_block(origin: str, w_id: str, w: Dict[str, Any]) -> Optional[D
 
     tcx_info = None
     if tcx_file:
-        parsed = load_tcx_from_upload(tcx_file)
+        try:
+            parsed = load_tcx_from_upload(tcx_file)
+        except TCXParseError as e:
+            parsed = None
+            st.error(f"Could not parse TCX: {e}")
         if parsed:
             tcx_info = parsed
             st.success("TCX parsed")
@@ -593,74 +601,6 @@ def render_cardio_block(origin: str, w_id: str, w: Dict[str, Any]) -> Optional[D
             # HR drift
             if parsed.get("hr_drift") is not None:
                 st.caption(f"HR Drift: **{parsed['hr_drift']:.3f}**")
-
-        else:
-            st.error("Could not parse TCX (try again or upload a different file).")
-
-        if parsed:
-            tcx_info = parsed
-            st.success("TCX parsed")
-
-            # -----------------------------
-            # SAFE AUTOFILL DEFAULT VALUES
-            # -----------------------------
-            # Duration (sec -> min)
-            dur_default = duration  # existing values remain unless blank
-            if parsed.get("duration_sec"):
-                dur_default = int(parsed["duration_sec"] / 60)
-
-            # Distance (m -> mi)
-            dist_default = distance
-            if parsed.get("distance_m", 0) > 0:
-                miles = round(parsed["distance_m"] / 1609.34, 2)
-                dist_default = str(miles)
-
-            # Average HR
-            avg_default = avg_hr
-            if parsed.get("avg_hr"):
-                avg_default = str(int(parsed["avg_hr"]))
-
-            # Max HR
-            max_default = max_hr
-            if parsed.get("max_hr"):
-                max_default = str(int(parsed["max_hr"]))
-
-            # Elevation gain
-            elev_default = elevation
-            if parsed.get("elevation_gain_m"):
-                elev_default = str(int(parsed["elevation_gain_m"]))
-
-            # -----------------------------
-            # DISPLAY PACE + HR ZONES
-            # -----------------------------
-            pace = None
-            if parsed.get("duration_sec") and parsed.get("distance_m"):
-                miles_for_pace = parsed["distance_m"] / 1609.34
-                if miles_for_pace > 0:
-                    pace = (parsed["duration_sec"] / 60) / miles_for_pace
-
-            if pace:
-                st.caption(f"Pace: **{pace:.2f} min/mi**")
-
-            zones = parsed.get("time_in_zones", {})
-            if zones:
-                st.markdown("**HR Time in Zones:**")
-                for z, sec in zones.items():
-                    st.write(f"- {z}: {sec / 60:.1f} min")
-
-            # -----------------------------
-            # UPDATE WIDGET VALUES SAFELY
-            # (avoid Streamlit locked-state errors)
-            # -----------------------------
-            st.session_state.setdefault(f"{origin}_{w_id}_dur", dur_default)
-            st.session_state.setdefault(f"{origin}_{w_id}_dist", dist_default)
-            st.session_state.setdefault(f"{origin}_{w_id}_hr", avg_default)
-            st.session_state.setdefault(f"{origin}_{w_id}_maxhr", max_default)
-            st.session_state.setdefault(f"{origin}_{w_id}_elev", elev_default)
-
-        else:
-            st.error("Could not parse TCX.")
-
 
     # --------------------------
     # 3) SET SESSION STATE BEFORE WIDGETS
@@ -758,7 +698,7 @@ def safe_int(value, default=3):
             return default
 
         return int(float(value))
-    except Exception:
+    except (TypeError, ValueError):
         return default
 
 

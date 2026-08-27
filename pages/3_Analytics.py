@@ -29,14 +29,14 @@ def safe_parse_list(val):
     if s.startswith("[") and "{" in s:
         try:
             return json.loads(s)
-        except Exception:
+        except json.JSONDecodeError:
             pass
 
     # Try Python literal
     try:
         parsed = ast.literal_eval(s)
         return parsed if isinstance(parsed, list) else []
-    except Exception:
+    except (ValueError, SyntaxError):
         return []
 
 
@@ -134,8 +134,8 @@ def calc_volume(str_block):
             reps = float(ex.get("reps", 0))
             wt = float(ex.get("weight", 0))
             vol += reps * wt
-        except:
-            pass
+        except (TypeError, ValueError):
+            continue
     return vol
 
 filtered["volume"] = filtered["strength_block"].apply(calc_volume)

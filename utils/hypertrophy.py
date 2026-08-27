@@ -1,4 +1,6 @@
 import ast
+import json
+import logging
 from datetime import date
 from typing import Dict, Any, List, Optional
 
@@ -6,6 +8,16 @@ import pandas as pd
 
 
 LOG_FILE = "training_log.csv"
+
+logger = logging.getLogger(__name__)
+
+
+def _safe_float(value) -> Optional[float]:
+    """Convert a value to float, returning None if it isn't numeric."""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 # -----------------------------
@@ -40,9 +52,15 @@ def _iter_strength_entries(df: pd.DataFrame):
         if not isinstance(block_str, str) or not block_str.strip():
             continue
         try:
-            entries = ast.literal_eval(block_str)
-        except Exception:
-            continue
+            entries = json.loads(block_str)
+        except json.JSONDecodeError:
+            try:
+                entries = ast.literal_eval(block_str)
+            except (ValueError, SyntaxError) as e:
+                logger.warning(
+                    "Skipping unparseable strength_block for %s: %s", row.get("date"), e
+                )
+                continue
         if not isinstance(entries, list):
             continue
         for e in entries:
@@ -101,13 +119,13 @@ def _parse_rep_range(rep_spec) -> (int, int):
         low, high = s.split("-", 1)
         try:
             return int(low.strip()), int(high.strip())
-        except Exception:
+        except ValueError:
             return 8, 12
     else:
         try:
             v = int(s.strip())
             return v, v
-        except Exception:
+        except ValueError:
             return 8, 12
 
 
@@ -129,13 +147,13 @@ def _parse_rpe(rpe_spec) -> (float, float):
         low, high = s.split("-", 1)
         try:
             return float(low.strip()), float(high.strip())
-        except Exception:
+        except ValueError:
             return 7.0, 7.0
     else:
         try:
             v = float(s.strip())
             return v, v
-        except Exception:
+        except ValueError:
             return 7.0, 7.0
 
 
@@ -160,10 +178,9 @@ def _suggest_weight(
         # No history → let user pick; we don't guess blindly
         return None
 
-    try:
-        last_weight = float(last.get("weight", 0))
-        last_rpe = float(last.get("rpe", 0))
-    except Exception:
+    last_weight = _safe_float(last.get("weight", 0))
+    last_rpe = _safe_float(last.get("rpe", 0))
+    if last_weight is None or last_rpe is None:
         return None
 
     if last_weight <= 0:
@@ -294,7 +311,7 @@ def get_hypertrophy_suggestions(
             rpe_low, rpe_high = _parse_rpe(block.get("rpe", "7"))
 
             last = get_last_strength_entry(df_log, selected_date, ex_id)
-            last_rpe = float(last.get("rpe")) if last and "rpe" in last else None
+            last_rpe = _safe_float(last.get("rpe")) if last else None
 
             weight_sug = _suggest_weight(ex_id, rpe_low, rpe_high, last)
             sets_sug = _suggest_sets(base_sets, fatigue_score, last_rpe, primary=True)
@@ -324,7 +341,7 @@ def get_hypertrophy_suggestions(
             rpe_low, rpe_high = _parse_rpe(block.get("rpe", "8"))
 
             last = get_last_strength_entry(df_log, selected_date, ex_id)
-            last_rpe = float(last.get("rpe")) if last and "rpe" in last else None
+            last_rpe = _safe_float(last.get("rpe")) if last else None
 
             weight_sug = _suggest_weight(ex_id, rpe_low, rpe_high, last)
             sets_sug = _suggest_sets(base_sets, fatigue_score, last_rpe, primary=False)

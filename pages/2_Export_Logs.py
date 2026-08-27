@@ -1,3 +1,6 @@
+import ast
+import json
+
 import pandas as pd
 import streamlit as st
 from datetime import date, timedelta
@@ -103,9 +106,23 @@ st.download_button(
 # -----------------------------------------------------
 st.header("3. Quick Summary (beta)")
 
+def count_logged_entries(raw) -> int:
+    """Count entries in a saved list column (JSON or Python repr)."""
+    if not isinstance(raw, str) or not raw.strip():
+        return 0
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        try:
+            parsed = ast.literal_eval(raw)
+        except (ValueError, SyntaxError):
+            return 0
+    return len(parsed) if isinstance(parsed, list) else 0
+
+
 # Basic metrics (can expand later)
-total_cardio = filtered["cardio_sessions"].apply(lambda x: len(eval(x)) if isinstance(x, str) and x.strip() else 0).sum()
-total_strength = filtered["strength_block"].apply(lambda x: len(eval(x)) if isinstance(x, str) and x.strip() else 0).sum()
+total_cardio = filtered["cardio_sessions"].apply(count_logged_entries).sum()
+total_strength = filtered["strength_block"].apply(count_logged_entries).sum()
 
 colA, colB = st.columns(2)
 colA.metric("Strength Exercises Logged", total_strength)

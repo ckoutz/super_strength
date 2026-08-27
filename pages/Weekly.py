@@ -43,17 +43,23 @@ def load_week_overrides() -> Dict[str, Dict[str, List[str]]]:
     try:
         with open(WEEK_OVERRIDES_PATH, "r") as f:
             data = json.load(f)
-        # Normalize inner lists
-        for week_start, mapping in data.items():
-            if not isinstance(mapping, dict):
+    except (OSError, json.JSONDecodeError) as e:
+        # Stop rather than continue with an empty map, otherwise saving
+        # from this page would wipe every other week's overrides.
+        st.error(f"Could not read {WEEK_OVERRIDES_PATH}: {e}. Fix or delete the file, then reload.")
+        st.stop()
+    if not isinstance(data, dict):
+        st.error(f"{WEEK_OVERRIDES_PATH} does not contain a JSON object. Fix or delete the file, then reload.")
+        st.stop()
+    # Normalize inner lists
+    for week_start, mapping in data.items():
+        if not isinstance(mapping, dict):
+            continue
+        for dow, v in mapping.items():
+            if isinstance(v, list):
                 continue
-            for dow, v in mapping.items():
-                if isinstance(v, list):
-                    continue
-                data[week_start][dow] = [v]
-        return data
-    except Exception:
-        return {}
+            data[week_start][dow] = [v]
+    return data
 
 
 def save_week_overrides(data: Dict[str, Dict[str, List[str]]]) -> None:

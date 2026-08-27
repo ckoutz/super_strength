@@ -2,6 +2,10 @@ import xml.etree.ElementTree as ET
 from datetime import datetime
 
 
+class TCXParseError(Exception):
+    """Raised when a TCX file cannot be parsed into workout metrics."""
+
+
 def parse_tcx(file_obj):
     """
     Robust TCX parser that extracts:
@@ -18,14 +22,14 @@ def parse_tcx(file_obj):
     try:
         tree = ET.parse(file_obj)
         root = tree.getroot()
-    except Exception:
-        return None
+    except ET.ParseError as e:
+        raise TCXParseError(f"file is not valid XML ({e})") from e
 
     ns = {"tcx": "http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2"}
 
     trackpoints = root.findall(".//tcx:Trackpoint", ns)
     if not trackpoints:
-        return None
+        raise TCXParseError("no trackpoints found in file")
 
     times = []
     hrs = []
@@ -39,7 +43,7 @@ def parse_tcx(file_obj):
         if t is not None and t.text:
             try:
                 times.append(datetime.fromisoformat(t.text.replace("Z", "+00:00")))
-            except:
+            except ValueError:
                 pass
 
         # HR
@@ -47,7 +51,7 @@ def parse_tcx(file_obj):
         if hr is not None and hr.text:
             try:
                 hrs.append(float(hr.text))
-            except:
+            except ValueError:
                 pass
 
         # Cadence
@@ -55,7 +59,7 @@ def parse_tcx(file_obj):
         if cad is not None and cad.text:
             try:
                 cadence.append(float(cad.text))
-            except:
+            except ValueError:
                 pass
 
         # Altitude
@@ -63,7 +67,7 @@ def parse_tcx(file_obj):
         if alt is not None and alt.text:
             try:
                 altitude.append(float(alt.text))
-            except:
+            except ValueError:
                 pass
 
         # Distance
@@ -71,11 +75,11 @@ def parse_tcx(file_obj):
         if dist is not None and dist.text:
             try:
                 distance.append(float(dist.text))
-            except:
+            except ValueError:
                 pass
 
     if len(times) < 2:
-        return None
+        raise TCXParseError("not enough timestamped trackpoints to compute duration")
 
     # Duration
     duration_sec = (times[-1] - times[0]).total_seconds()
@@ -135,8 +139,7 @@ def load_tcx_from_upload(uploaded_file):
     """
     Wrapper so the Streamlit app can call parse_tcx(uploaded_file)
     even when uploaded_file is an UploadedFile object.
+
+    Raises TCXParseError if the file cannot be parsed.
     """
-    try:
-        return parse_tcx(uploaded_file)
-    except Exception:
-        return None
+    return parse_tcx(uploaded_file)

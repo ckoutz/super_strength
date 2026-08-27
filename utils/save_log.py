@@ -7,10 +7,7 @@ LOG_PATH = "training_log.csv"
 
 def json_safe(obj):
     """Ensure all objects are JSON-serializable."""
-    try:
-        return obj if isinstance(obj, (dict, list, str, int, float, bool)) else str(obj)
-    except Exception:
-        return str(obj)
+    return obj if isinstance(obj, (dict, list, str, int, float, bool)) else str(obj)
 
 
 def save_log_row(log_data: dict):
@@ -27,9 +24,12 @@ def save_log_row(log_data: dict):
         else:
             log_data_clean[key] = val
 
-    # Load existing log
+    # Load existing log (an empty file is treated as no log)
     if os.path.exists(LOG_PATH):
-        df = pd.read_csv(LOG_PATH)
+        try:
+            df = pd.read_csv(LOG_PATH)
+        except pd.errors.EmptyDataError:
+            df = pd.DataFrame()
     else:
         df = pd.DataFrame()
 

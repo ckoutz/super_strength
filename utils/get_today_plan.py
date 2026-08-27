@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from datetime import date, timedelta
 from typing import Dict, List, Tuple, Optional, Any
 
 # Where we store weekly overrides written by the Weekly page
 WEEK_OVERRIDES_PATH = os.path.join("data", "week_overrides.json")
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------
@@ -133,17 +136,21 @@ def _load_week_overrides() -> Dict[str, Dict[str, List[str]]]:
     try:
         with open(WEEK_OVERRIDES_PATH, "r") as f:
             data = json.load(f)
-        # Ensure inner mappings are lists
-        for week_start, mapping in data.items():
-            if not isinstance(mapping, dict):
-                continue
-            for dow, v in mapping.items():
-                if isinstance(v, list):
-                    continue
-                data[week_start][dow] = [v]
-        return data
-    except Exception:
+    except (OSError, json.JSONDecodeError) as e:
+        logger.warning("Ignoring week overrides, could not load %s: %s", WEEK_OVERRIDES_PATH, e)
         return {}
+    if not isinstance(data, dict):
+        logger.warning("Ignoring week overrides, %s does not contain a JSON object", WEEK_OVERRIDES_PATH)
+        return {}
+    # Ensure inner mappings are lists
+    for week_start, mapping in data.items():
+        if not isinstance(mapping, dict):
+            continue
+        for dow, v in mapping.items():
+            if isinstance(v, list):
+                continue
+            data[week_start][dow] = [v]
+    return data
 
 
 def apply_dynamic_week_overrides(
