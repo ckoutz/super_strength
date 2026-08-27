@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import json
-import os
-from datetime import date, timedelta
+from datetime import date
 from typing import Dict, List, Tuple, Optional, Any
 
-# Where we store weekly overrides written by the Weekly page
-WEEK_OVERRIDES_PATH = os.path.join("data", "week_overrides.json")
+from utils.json_store import load_week_overrides, week_monday
 
 
 # ---------------------------------------------------------
@@ -113,39 +110,6 @@ def resolve_alt_saturday(
 # Dynamic weekly overrides (from Weekly page)
 # ---------------------------------------------------------
 
-def _load_week_overrides() -> Dict[str, Dict[str, List[str]]]:
-    """
-    Load dynamic weekly overrides from data/week_overrides.json.
-
-    Structure:
-    {
-      "2025-12-08": {        # week_start (Monday)
-        "0": ["workout_A"],
-        "1": ["Z2_run"],
-        "2": ["workout_B"],
-        ...
-      },
-      ...
-    }
-    """
-    if not os.path.exists(WEEK_OVERRIDES_PATH):
-        return {}
-    try:
-        with open(WEEK_OVERRIDES_PATH, "r") as f:
-            data = json.load(f)
-        # Ensure inner mappings are lists
-        for week_start, mapping in data.items():
-            if not isinstance(mapping, dict):
-                continue
-            for dow, v in mapping.items():
-                if isinstance(v, list):
-                    continue
-                data[week_start][dow] = [v]
-        return data
-    except Exception:
-        return {}
-
-
 def apply_dynamic_week_overrides(
     selected_date: date,
     current_workouts: List[str],
@@ -154,13 +118,12 @@ def apply_dynamic_week_overrides(
     If there is a dynamic override for this calendar week & weekday,
     replace the workouts list with that override.
     """
-    week_overrides = _load_week_overrides()
+    week_overrides = load_week_overrides()
     if not week_overrides:
         return current_workouts
 
     # Week is identified by Monday's date
-    monday = selected_date - timedelta(days=selected_date.weekday())
-    week_key = monday.isoformat()
+    week_key = week_monday(selected_date).isoformat()
     if week_key not in week_overrides:
         return current_workouts
 

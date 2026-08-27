@@ -1,8 +1,9 @@
-import ast
 from datetime import date
-from typing import Dict, Any, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import pandas as pd
+
+from utils.parsing import parse_float_range, parse_int_range, parse_log_dicts
 
 
 LOG_FILE = "training_log.csv"
@@ -22,11 +23,11 @@ def load_log() -> pd.DataFrame:
     return df
 
 
-def _iter_strength_entries(df: pd.DataFrame):
+def _iter_strength_entries(df: pd.DataFrame) -> Iterator[Tuple[Any, Dict[str, Any]]]:
     """
     Yield (row_date, entry_dict) for each strength entry in the log.
 
-    Expects a column 'strength_block' that is a stringified list of dicts:
+    Expects a column 'strength_block' that is a serialized list of dicts:
     [
       {"exercise_id": "bench", "sets": 4, "reps": "8-10", "weight": 115, "rpe": 7},
       ...
@@ -36,19 +37,8 @@ def _iter_strength_entries(df: pd.DataFrame):
         return
 
     for _, row in df.iterrows():
-        block_str = row.get("strength_block", "")
-        if not isinstance(block_str, str) or not block_str.strip():
-            continue
-        try:
-            entries = ast.literal_eval(block_str)
-        except Exception:
-            continue
-        if not isinstance(entries, list):
-            continue
-        for e in entries:
-            if not isinstance(e, dict):
-                continue
-            yield row["date"], e
+        for entry in parse_log_dicts(row.get("strength_block", "")):
+            yield row["date"], entry
 
 
 def get_last_strength_entry(
@@ -82,7 +72,7 @@ def get_last_strength_entry(
 # Hypertrophy suggestion logic
 # -----------------------------
 
-def _parse_rep_range(rep_spec) -> (int, int):
+def _parse_rep_range(rep_spec) -> Tuple[int, int]:
     """
     Parse reps spec from workouts.json.
 
@@ -91,27 +81,10 @@ def _parse_rep_range(rep_spec) -> (int, int):
       "8–10" (en dash) -> (8, 10)
       10 -> (10, 10)
     """
-    if isinstance(rep_spec, int):
-        return rep_spec, rep_spec
-    if not isinstance(rep_spec, str):
-        return 8, 12
-
-    s = rep_spec.replace("–", "-")
-    if "-" in s:
-        low, high = s.split("-", 1)
-        try:
-            return int(low.strip()), int(high.strip())
-        except Exception:
-            return 8, 12
-    else:
-        try:
-            v = int(s.strip())
-            return v, v
-        except Exception:
-            return 8, 12
+    return parse_int_range(rep_spec, default=(8, 12))
 
 
-def _parse_rpe(rpe_spec) -> (float, float):
+def _parse_rpe(rpe_spec) -> Tuple[float, float]:
     """
     Parse RPE spec from workouts.json.
 
@@ -119,24 +92,7 @@ def _parse_rpe(rpe_spec) -> (float, float):
       "7" -> (7, 7)
       "6–7" -> (6, 7)
     """
-    if isinstance(rpe_spec, (int, float)):
-        return float(rpe_spec), float(rpe_spec)
-    if not isinstance(rpe_spec, str):
-        return 7.0, 7.0
-
-    s = rpe_spec.replace("–", "-")
-    if "-" in s:
-        low, high = s.split("-", 1)
-        try:
-            return float(low.strip()), float(high.strip())
-        except Exception:
-            return 7.0, 7.0
-    else:
-        try:
-            v = float(s.strip())
-            return v, v
-        except Exception:
-            return 7.0, 7.0
+    return parse_float_range(rpe_spec, default=(7.0, 7.0))
 
 
 def _is_lower_body(exercise_id: str) -> bool:
@@ -253,6 +209,48 @@ def _suggest_reps(rep_low: int, rep_high: int, last_rpe: Optional[float]) -> int
     return mid
 
 
+# (block_key, is_primary, default reps spec, default rpe spec)
+_BLOCK_SPECS: Tuple[Tuple[str, bool, str, str], ...] = (
+    ("primary", True, "8-12", "7"),
+    ("accessories", False, "10-15", "8"),
+)
+
+
+def _suggest_for_block(
+    df_log: pd.DataFrame,
+    selected_date: date,
+    block: Dict[str, Any],
+    primary: bool,
+    reps_default: str,
+    rpe_default: str,
+    fatigue_score: Optional[float],
+) -> Dict[str, Any]:
+    """Build the suggestion dict for a single lift entry of a workout."""
+    ex_id = block["exercise_id"]
+    base_sets = int(block.get("sets", 3))
+    rep_low, rep_high = _parse_rep_range(block.get("reps", reps_default))
+    rpe_low, rpe_high = _parse_rpe(block.get("rpe", rpe_default))
+
+    last = get_last_strength_entry(df_log, selected_date, ex_id)
+    last_rpe = float(last.get("rpe")) if last and "rpe" in last else None
+
+    if last:
+        reason = (
+            f"Last {ex_id} on {last['date']}: {last.get('weight')} x {last.get('reps')} @ RPE {last.get('rpe')}."
+        )
+    else:
+        reason = f"No prior log for {ex_id}; using base sets/reps."
+
+    return {
+        "sets": _suggest_sets(base_sets, fatigue_score, last_rpe, primary=primary),
+        "reps": _suggest_reps(rep_low, rep_high, last_rpe),
+        "weight": _suggest_weight(ex_id, rpe_low, rpe_high, last),
+        "target_rpe": block.get("rpe", rpe_default),
+        "primary": primary,
+        "reason": reason,
+    }
+
+
 def get_hypertrophy_suggestions(
     selected_date: date,
     workout_ids: List[str],
@@ -282,68 +280,17 @@ def get_hypertrophy_suggestions(
         if not workout:
             continue
 
-        # Determine if main or accessory block
-        primary_block = workout.get("primary", [])
-        accessory_block = workout.get("accessories", [])
-
-        # Primary lifts
-        for block in primary_block:
-            ex_id = block["exercise_id"]
-            base_sets = int(block.get("sets", 3))
-            rep_low, rep_high = _parse_rep_range(block.get("reps", "8-12"))
-            rpe_low, rpe_high = _parse_rpe(block.get("rpe", "7"))
-
-            last = get_last_strength_entry(df_log, selected_date, ex_id)
-            last_rpe = float(last.get("rpe")) if last and "rpe" in last else None
-
-            weight_sug = _suggest_weight(ex_id, rpe_low, rpe_high, last)
-            sets_sug = _suggest_sets(base_sets, fatigue_score, last_rpe, primary=True)
-            reps_sug = _suggest_reps(rep_low, rep_high, last_rpe)
-
-            if last:
-                reason = (
-                    f"Last {ex_id} on {last['date']}: {last.get('weight')} x {last.get('reps')} @ RPE {last.get('rpe')}."
+        for block_key, primary, reps_default, rpe_default in _BLOCK_SPECS:
+            for block in workout.get(block_key, []) or []:
+                ex_id = block["exercise_id"]
+                suggestions[ex_id] = _suggest_for_block(
+                    df_log,
+                    selected_date,
+                    block,
+                    primary=primary,
+                    reps_default=reps_default,
+                    rpe_default=rpe_default,
+                    fatigue_score=fatigue_score,
                 )
-            else:
-                reason = f"No prior log for {ex_id}; using base sets/reps."
-
-            suggestions[ex_id] = {
-                "sets": sets_sug,
-                "reps": reps_sug,
-                "weight": weight_sug,
-                "target_rpe": block.get("rpe", "7"),
-                "primary": True,
-                "reason": reason,
-            }
-
-        # Accessories
-        for block in accessory_block:
-            ex_id = block["exercise_id"]
-            base_sets = int(block.get("sets", 3))
-            rep_low, rep_high = _parse_rep_range(block.get("reps", "10-15"))
-            rpe_low, rpe_high = _parse_rpe(block.get("rpe", "8"))
-
-            last = get_last_strength_entry(df_log, selected_date, ex_id)
-            last_rpe = float(last.get("rpe")) if last and "rpe" in last else None
-
-            weight_sug = _suggest_weight(ex_id, rpe_low, rpe_high, last)
-            sets_sug = _suggest_sets(base_sets, fatigue_score, last_rpe, primary=False)
-            reps_sug = _suggest_reps(rep_low, rep_high, last_rpe)
-
-            if last:
-                reason = (
-                    f"Last {ex_id} on {last['date']}: {last.get('weight')} x {last.get('reps')} @ RPE {last.get('rpe')}."
-                )
-            else:
-                reason = f"No prior log for {ex_id}; using base sets/reps."
-
-            suggestions[ex_id] = {
-                "sets": sets_sug,
-                "reps": reps_sug,
-                "weight": weight_sug,
-                "target_rpe": block.get("rpe", "8"),
-                "primary": False,
-                "reason": reason,
-            }
 
     return suggestions

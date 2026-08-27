@@ -3,6 +3,8 @@ import streamlit as st
 from datetime import date, timedelta
 
 from utils.hypertrophy import load_log as load_training_log
+from utils.log_queries import filter_date_range
+from utils.parsing import parse_log_list
 
 
 # -----------------------------------------------------
@@ -24,15 +26,6 @@ if df.empty:
 # Ensure date column is normalized to Python date
 if "date" in df.columns:
     df["date"] = pd.to_datetime(df["date"]).dt.date
-
-
-# -----------------------------------------------------
-# HELPER TO FILTER DATE RANGE
-# -----------------------------------------------------
-def filter_range(start: date, end: date) -> pd.DataFrame:
-    """Return rows where date is within the inclusive range."""
-    mask = (df["date"] >= start) & (df["date"] <= end)
-    return df.loc[mask].sort_values("date")
 
 
 # -----------------------------------------------------
@@ -69,7 +62,7 @@ if start > end:
 # -----------------------------------------------------
 # APPLY FILTER
 # -----------------------------------------------------
-filtered = filter_range(start, end)
+filtered = filter_date_range(df, start, end)
 
 st.subheader(f"Showing logs from {start} → {end} ({len(filtered)} entries)")
 st.dataframe(filtered, use_container_width=True)
@@ -104,8 +97,8 @@ st.download_button(
 st.header("3. Quick Summary (beta)")
 
 # Basic metrics (can expand later)
-total_cardio = filtered["cardio_sessions"].apply(lambda x: len(eval(x)) if isinstance(x, str) and x.strip() else 0).sum()
-total_strength = filtered["strength_block"].apply(lambda x: len(eval(x)) if isinstance(x, str) and x.strip() else 0).sum()
+total_cardio = filtered["cardio_sessions"].apply(lambda x: len(parse_log_list(x))).sum()
+total_strength = filtered["strength_block"].apply(lambda x: len(parse_log_list(x))).sum()
 
 colA, colB = st.columns(2)
 colA.metric("Strength Exercises Logged", total_strength)

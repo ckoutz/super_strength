@@ -1,4 +1,3 @@
-import ast
 from datetime import date
 from typing import Dict, Any, List, Optional
 
@@ -6,15 +5,26 @@ import streamlit as st
 
 from utils.load_json import load_workouts, load_exercises, load_phases
 from utils.get_today_plan import get_today_plan
-from utils.tcx_parser import load_tcx_from_upload
+from utils.log_queries import find_saved_entry
+from utils.parsing import parse_log_dicts, range_low_int, safe_int
+from utils.tcx_parser import load_tcx_from_upload, meters_to_miles, pace_min_per_mile
 from utils.hypertrophy import (
     get_hypertrophy_suggestions,
     load_log as load_training_log,
     get_last_strength_entry,
 )
 from utils.save_log import save_log_row
-
-
+from utils.workout_utils import (
+    STRENGTH_BLOCK_KEYS,
+    cardio_workout_ids,
+    flatten_workouts,
+    get_variant_options,
+    is_cardio_workout,
+    is_strength_workout,
+    strength_exercise_ids,
+    summarize_workout_line,
+    workout_ids_matching,
+)
 
 
 # --------------------------------------------------------------------
@@ -29,12 +39,7 @@ exercises = load_exercises(EXERCISES_PATH)
 phases = load_phases(PHASES_FOLDER)
 
 # Flatten workouts: {"workout_A": {...}, "Z2_run": {...}, ...}
-workouts: Dict[str, Dict[str, Any]] = {}
-if isinstance(workouts_raw, dict):
-    for category, group in workouts_raw.items():
-        if isinstance(group, dict):
-            for wid, wdata in group.items():
-                workouts[str(wid)] = wdata
+workouts: Dict[str, Dict[str, Any]] = flatten_workouts(workouts_raw)
 
 # Full training log (used for “last time you did this”)
 df_log = load_training_log()
@@ -43,139 +48,6 @@ df_log = load_training_log()
 # --------------------------------------------------------------------
 # HELPERS
 # --------------------------------------------------------------------
-def is_strength_workout(w: Dict[str, Any]) -> bool:
-    return w.get("display_type") == "strength_block"
-
-
-def is_cardio_workout(w: Dict[str, Any]) -> bool:
-    dt = str(w.get("display_type", ""))
-    if dt.startswith("cardio") or dt.startswith("swim") or dt == "brick_dual":
-        return True
-    if dt in ["recovery", "mobility"]:
-        return True
-    return False
-
-
-def summarize_workout_line(w: Dict[str, Any]) -> str:
-    """
-    One clean line showing primary + accessory lifts:
-    Bench Press · Romanian Deadlift · Incline Press · Laterals · Rear Delt Fly · Triceps · Hammer Curl
-    """
-    if not w:
-        return "[Missing]"
-
-    names: List[str] = []
-
-    if is_strength_workout(w):
-        for blk_key in ["primary", "accessories"]:
-            for e in w.get(blk_key, []):
-                ex_id = e.get("exercise_id")
-                if not ex_id:
-                    continue
-                ex_def = exercises.get(ex_id, {})
-                names.append(ex_def.get("name", ex_id))
-    else:
-        # For cardio / other, just use the workout name + focus
-        nm = w.get("name", "")
-        focus = w.get("focus", "")
-        if nm:
-            names.append(nm)
-        if focus:
-            names.append(focus)
-
-    # De-duplicate but keep order
-    seen = set()
-    clean = []
-    for n in names:
-        if n not in seen:
-            seen.add(n)
-            clean.append(n)
-
-    return " · ".join(clean) if clean else "[No exercise list]"
-
-
-def default_duration_minutes(raw) -> int:
-    """Turn duration_min (which might be '30–45') into an int default."""
-    if isinstance(raw, (int, float)):
-        return int(raw)
-    if isinstance(raw, str):
-        s = raw.replace("–", "-")
-        if "-" in s:
-            low, _ = s.split("-", 1)
-            try:
-                return int(low.strip())
-            except Exception:
-                return 0
-        try:
-            return int(s.strip())
-        except Exception:
-            return 0
-    return 0
-
-
-def get_variant_options(ex_id: str, ex_def: Dict[str, Any]) -> List[str]:
-    """
-    Build list of variant labels for an exercise from exercises.json.
-    Uses full_gym / hotel_gym / no_equipment plus the base name.
-    """
-    variants: List[str] = []
-    for key in ["full_gym", "hotel_gym", "no_equipment"]:
-        v = ex_def.get(key)
-        if v:
-            variants.append(v)
-
-    base_name = ex_def.get("name", ex_id)
-    if base_name:
-        variants.append(base_name)
-
-    # De-duplicate
-    seen = set()
-    clean = []
-    for v in variants:
-        if v not in seen:
-            seen.add(v)
-            clean.append(v)
-    return clean if clean else [base_name]
-
-
-def strength_exercise_ids() -> List[str]:
-    """All strength-category exercises from exercises.json."""
-    ids = []
-    for ex_id, ex_def in exercises.items():
-        if ex_def.get("category") == "strength":
-            ids.append(ex_id)
-    return ids
-
-
-def cardio_workout_ids() -> List[str]:
-    """All cardio-type workouts from workouts.json."""
-    ids = []
-    for wid, w in workouts.items():
-        if is_cardio_workout(w):
-            ids.append(wid)
-    return ids
-
-
-def parse_strength_block_from_log(str_block_str: str) -> List[Dict[str, Any]]:
-    if not isinstance(str_block_str, str) or not str_block_str.strip():
-        return []
-    try:
-        data = ast.literal_eval(str_block_str)
-        return data if isinstance(data, list) else []
-    except Exception:
-        return []
-
-
-def parse_cardio_sessions_from_log(cardio_str: str) -> List[Dict[str, Any]]:
-    if not isinstance(cardio_str, str) or not cardio_str.strip():
-        return []
-    try:
-        data = ast.literal_eval(cardio_str)
-        return data if isinstance(data, list) else []
-    except Exception:
-        return []
-
-
 def load_existing_day(selected_date: date) -> Optional[Dict[str, Any]]:
     """Return last saved row for this date, or None."""
     if df_log.empty or "date" not in df_log.columns:
@@ -185,39 +57,9 @@ def load_existing_day(selected_date: date) -> Optional[Dict[str, Any]]:
         return None
     row = df_day.sort_values("date").iloc[-1].to_dict()
     # Normalize nested fields
-    row["strength_block"] = parse_strength_block_from_log(row.get("strength_block", ""))
-    row["cardio_sessions"] = parse_cardio_sessions_from_log(row.get("cardio_sessions", ""))
+    row["strength_block"] = parse_log_dicts(row.get("strength_block", ""))
+    row["cardio_sessions"] = parse_log_dicts(row.get("cardio_sessions", ""))
     return row
-
-
-def find_saved_strength_for_ex(saved_strength: List[Dict[str, Any]], ex_id: str, origin: str) -> Optional[Dict[str, Any]]:
-    """
-    Try to find a previous log entry for this exercise_id and origin ('primary','secondary','manual','extra').
-    Falls back to any matching exercise_id if origin not found.
-    """
-    if not saved_strength:
-        return None
-    # Try strict match on origin
-    for e in saved_strength:
-        if e.get("exercise_id") == ex_id and e.get("origin") == origin:
-            return e
-    # Fallback: any match
-    for e in saved_strength:
-        if e.get("exercise_id") == ex_id:
-            return e
-    return None
-
-
-def find_saved_cardio_for_wid(saved_cardio: List[Dict[str, Any]], workout_id: str, origin: str) -> Optional[Dict[str, Any]]:
-    if not saved_cardio:
-        return None
-    for c in saved_cardio:
-        if c.get("workout_id") == workout_id and c.get("origin") == origin:
-            return c
-    for c in saved_cardio:
-        if c.get("workout_id") == workout_id:
-            return c
-    return None
 
 
 # --------------------------------------------------------------------
@@ -283,10 +125,7 @@ mode = mode_map[mode_label]
 # --------------------------------------------------------------------
 # HYPERTROPHY SUGGESTIONS FOR SCHEDULED STRENGTH (BACKGROUND ONLY)
 # --------------------------------------------------------------------
-strength_sched_ids = [
-    wid for wid in existing_ids
-    if wid in workouts and is_strength_workout(workouts[wid])
-]
+strength_sched_ids = workout_ids_matching(existing_ids, workouts, is_strength_workout)
 hypertrophy_suggestions: Dict[str, Dict[str, Any]] = {}
 if strength_sched_ids:
     # We ignore fatigue here so daily log can live at bottom
@@ -307,7 +146,7 @@ with col_left:
     st.subheader("Primary / Manual Plan")
     if mode == "planned" and primary_workout:
         st.markdown(f"**{primary_workout.get('name', '[Unnamed]')}**")
-        st.caption(summarize_workout_line(primary_workout))
+        st.caption(summarize_workout_line(primary_workout, exercises))
     elif mode == "manual":
         st.markdown("**Manual Day**")
         st.caption("Build your own strength and cardio sessions below.")
@@ -320,7 +159,7 @@ with col_right:
     if mode == "planned" and secondary_workouts:
         for w in secondary_workouts:
             st.markdown(f"- **{w.get('name', '[Unnamed]')}**")
-            st.caption(summarize_workout_line(w))
+            st.caption(summarize_workout_line(w, exercises))
     else:
         st.caption("None." if mode != "planned" else "No additional sessions today.")
 
@@ -354,7 +193,7 @@ def render_strength_exercise_block(
     Returns an entry dict suitable to append to strength_entries.
     """
     # Saved entry from previous log, if any
-    saved_entry = find_saved_strength_for_ex(saved_strength, ex_id, origin)
+    saved_entry = find_saved_entry(saved_strength, "exercise_id", ex_id, origin)
 
     last_entry = get_last_strength_entry(df_log, selected_date, ex_id)
 
@@ -396,24 +235,6 @@ def render_strength_exercise_block(
         value=int(default_sets),
         key=f"{origin}_{w_id}_{ex_id}_sets_{block_index}",
     )
-   
-    def safe_int(value, default=3):
-        """
-        Convert a value to int safely.
-        Handles '', None, 'nan', float('nan'), etc.
-        """
-        try:
-            if value is None:
-                return default
-            if isinstance(value, float) and (value != value):  # NaN check
-                return default
-            value_str = str(value).strip().lower()
-            if value_str in ["", "nan", "none"]:
-                return default
-            return int(float(value))
-        except Exception:
-            return default
-
 
     sets_detail: List[Dict[str, Any]] = []
 
@@ -511,10 +332,10 @@ def render_cardio_block(origin: str, w_id: str, w: Dict[str, Any]) -> Optional[D
         st.caption(f"Suggested duration: **{dur_raw} min**")
 
     # Load any previously saved session for this workout/origin
-    saved = find_saved_cardio_for_wid(saved_cardio, w_id, origin)
+    saved = find_saved_entry(saved_cardio, "workout_id", w_id, origin)
 
     # Base defaults (before TCX)
-    default_min = default_duration_minutes(dur_raw)
+    default_min = range_low_int(dur_raw)
 
     # Keys for this block
     base_key = f"{origin}_{w_id}"
@@ -561,86 +382,24 @@ def render_cardio_block(origin: str, w_id: str, w: Dict[str, Any]) -> Optional[D
             tcx_info = parsed
             st.success("TCX parsed")
 
-            # Auto-fill duration
-            if parsed.get("duration_sec"):
-                auto_dur = int(parsed["duration_sec"] / 60)
-                dur_key = f"{origin}_{w_id}_dur"
-                if st.session_state.get(dur_key) in [None, 0, ""]:
-                    st.session_state[dur_key] = auto_dur
-
-            # Auto-fill distance
-            if parsed.get("distance_m", 0) > 0:
-                miles = round(parsed["distance_m"] / 1609.34, 2)
-                dist_key = f"{origin}_{w_id}_dist"
-                if st.session_state.get(dist_key) in [None, "", "0"]:
-                    st.session_state[dist_key] = str(miles)
-
-            # Auto-fill HR
-            if parsed.get("avg_hr"):
-                st.session_state[f"{origin}_{w_id}_hr"] = str(int(parsed["avg_hr"]))
-            if parsed.get("max_hr"):
-                st.session_state[f"{origin}_{w_id}_maxhr"] = str(int(parsed["max_hr"]))
-
-            # Auto-fill elevation
-            if parsed.get("elevation_gain_m"):
-                st.session_state[f"{origin}_{w_id}_elev"] = str(int(parsed["elevation_gain_m"]))
-
-            # Pace display
-            if parsed.get("pace_min_per_km"):
-                pace = parsed["pace_min_per_km"]
-                st.caption(f"Pace: **{pace:.2f} min/km**")
-
-            # HR drift
-            if parsed.get("hr_drift") is not None:
-                st.caption(f"HR Drift: **{parsed['hr_drift']:.3f}**")
-
-        else:
-            st.error("Could not parse TCX (try again or upload a different file).")
-
-        if parsed:
-            tcx_info = parsed
-            st.success("TCX parsed")
-
-            # -----------------------------
-            # SAFE AUTOFILL DEFAULT VALUES
-            # -----------------------------
-            # Duration (sec -> min)
-            dur_default = duration  # existing values remain unless blank
+            # A parsed file wins over the saved/base defaults
             if parsed.get("duration_sec"):
                 dur_default = int(parsed["duration_sec"] / 60)
-
-            # Distance (m -> mi)
-            dist_default = distance
             if parsed.get("distance_m", 0) > 0:
-                miles = round(parsed["distance_m"] / 1609.34, 2)
-                dist_default = str(miles)
-
-            # Average HR
-            avg_default = avg_hr
+                dist_default = str(meters_to_miles(parsed["distance_m"]))
             if parsed.get("avg_hr"):
                 avg_default = str(int(parsed["avg_hr"]))
-
-            # Max HR
-            max_default = max_hr
             if parsed.get("max_hr"):
                 max_default = str(int(parsed["max_hr"]))
-
-            # Elevation gain
-            elev_default = elevation
             if parsed.get("elevation_gain_m"):
                 elev_default = str(int(parsed["elevation_gain_m"]))
 
-            # -----------------------------
-            # DISPLAY PACE + HR ZONES
-            # -----------------------------
-            pace = None
-            if parsed.get("duration_sec") and parsed.get("distance_m"):
-                miles_for_pace = parsed["distance_m"] / 1609.34
-                if miles_for_pace > 0:
-                    pace = (parsed["duration_sec"] / 60) / miles_for_pace
-
+            pace = pace_min_per_mile(parsed.get("duration_sec", 0), parsed.get("distance_m", 0))
             if pace:
                 st.caption(f"Pace: **{pace:.2f} min/mi**")
+
+            if parsed.get("hr_drift") is not None:
+                st.caption(f"HR Drift: **{parsed['hr_drift']:.3f}**")
 
             zones = parsed.get("time_in_zones", {})
             if zones:
@@ -648,18 +407,8 @@ def render_cardio_block(origin: str, w_id: str, w: Dict[str, Any]) -> Optional[D
                 for z, sec in zones.items():
                     st.write(f"- {z}: {sec / 60:.1f} min")
 
-            # -----------------------------
-            # UPDATE WIDGET VALUES SAFELY
-            # (avoid Streamlit locked-state errors)
-            # -----------------------------
-            st.session_state.setdefault(f"{origin}_{w_id}_dur", dur_default)
-            st.session_state.setdefault(f"{origin}_{w_id}_dist", dist_default)
-            st.session_state.setdefault(f"{origin}_{w_id}_hr", avg_default)
-            st.session_state.setdefault(f"{origin}_{w_id}_maxhr", max_default)
-            st.session_state.setdefault(f"{origin}_{w_id}_elev", elev_default)
-
         else:
-            st.error("Could not parse TCX.")
+            st.error("Could not parse TCX (try again or upload a different file).")
 
 
     # --------------------------
@@ -742,32 +491,12 @@ def render_cardio_block(origin: str, w_id: str, w: Dict[str, Any]) -> Optional[D
     }
 
 
-def safe_int(value, default=3):
-    """
-    Convert a value to int safely.
-    Handles '', None, 'nan', float('nan'), and invalid strings.
-    """
-    try:
-        if value is None:
-            return default
-        if isinstance(value, float) and (value != value):  # float NaN
-            return default
-
-        s = str(value).strip().lower()
-        if s in ["", "nan", "none"]:
-            return default
-
-        return int(float(value))
-    except Exception:
-        return default
-
-
 # --------------------------------------------------------------------
 # MAIN LOGGING – PLANNED MODE
 # --------------------------------------------------------------------
 if mode == "planned":
     # 1) Scheduled strength workouts
-    scheduled_strength_ids = [wid for wid in existing_ids if wid in workouts and is_strength_workout(workouts[wid])]
+    scheduled_strength_ids = workout_ids_matching(existing_ids, workouts, is_strength_workout)
 
     if scheduled_strength_ids:
         st.markdown("### Strength Session Log (Scheduled)")
@@ -776,7 +505,7 @@ if mode == "planned":
             st.markdown(f"#### {w.get('name', 'Strength Workout')}")
 
             # Primary + accessories
-            for block_name, block_key in [("Primary Lifts", "primary"), ("Accessories", "accessories")]:
+            for block_name, block_key in STRENGTH_BLOCK_KEYS:
                 block = w.get(block_key, [])
                 if not block:
                     continue
@@ -810,7 +539,7 @@ if mode == "planned":
             st.markdown("---")
 
     # 2) Scheduled cardio workouts
-    scheduled_cardio_ids = [wid for wid in existing_ids if wid in workouts and is_cardio_workout(workouts[wid])]
+    scheduled_cardio_ids = workout_ids_matching(existing_ids, workouts, is_cardio_workout)
 
     if scheduled_cardio_ids:
         st.markdown("### Cardio / Conditioning Log (Scheduled)")
@@ -848,7 +577,7 @@ if mode == "planned":
             max_value=12,
             value=3,
         )
-        str_ids = strength_exercise_ids()
+        str_ids = strength_exercise_ids(exercises)
         for i in range(int(num_ex)):
             ex_id = st.selectbox(
                 f"Exercise #{i+1}",
@@ -876,7 +605,7 @@ if mode == "planned":
     # Extra Cardio = one full cardio block + TCX
     if extra_type == "Extra Cardio":
         st.markdown("#### Extra Cardio Session")
-        card_ids = cardio_workout_ids()
+        card_ids = cardio_workout_ids(workouts)
         if card_ids:
             extra_wid = st.selectbox(
                 "Choose a cardio template",
@@ -901,7 +630,7 @@ elif mode == "manual":
         max_value=20,
         value=3,
     )
-    str_ids = strength_exercise_ids()
+    str_ids = strength_exercise_ids(exercises)
 
     for i in range(int(num_ex)):
         if not str_ids:
@@ -937,7 +666,7 @@ elif mode == "manual":
         value=1,
     )
 
-    card_ids = cardio_workout_ids()
+    card_ids = cardio_workout_ids(workouts)
     for i in range(int(num_card)):
         if not card_ids:
             break

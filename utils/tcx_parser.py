@@ -1,5 +1,20 @@
 import xml.etree.ElementTree as ET
 from datetime import datetime
+from typing import Optional
+
+METERS_PER_MILE = 1609.34
+
+
+def meters_to_miles(meters: float, digits: int = 2) -> float:
+    return round(meters / METERS_PER_MILE, digits)
+
+
+def pace_min_per_mile(duration_sec: float, distance_m: float) -> Optional[float]:
+    """Minutes per mile, or None when distance is missing."""
+    miles = distance_m / METERS_PER_MILE if distance_m else 0
+    if miles <= 0 or not duration_sec:
+        return None
+    return (duration_sec / 60) / miles
 
 
 def parse_tcx(file_obj):

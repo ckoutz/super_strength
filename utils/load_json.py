@@ -1,20 +1,20 @@
-import json
 import os
+
+from utils.json_store import load_json_dict
+
 
 # -----------------------------
 # Load workouts.json
 # -----------------------------
 def load_workouts(path: str) -> dict:
-    with open(path, "r") as f:
-        return json.load(f)
+    return load_json_dict(path)
 
 
 # -----------------------------
 # Load exercises.json
 # -----------------------------
 def load_exercises(path: str) -> dict:
-    with open(path, "r") as f:
-        return json.load(f)
+    return load_json_dict(path)
 
 
 # -----------------------------
@@ -25,6 +25,5 @@ def load_phases(folder: str) -> dict:
     for file in os.listdir(folder):
         if file.lower().endswith(".json"):
             phase_name = file.replace(".json", "")
-            with open(os.path.join(folder, file), "r") as f:
-                phases[phase_name] = json.load(f)
+            phases[phase_name] = load_json_dict(os.path.join(folder, file))
     return phases

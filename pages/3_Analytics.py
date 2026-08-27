@@ -1,43 +1,8 @@
 import streamlit as st
 import pandas as pd
-import ast
-import json
 
-
-# -------------------------------------------------------------
-# SAFE PARSER FOR LIST COLUMNS
-# -------------------------------------------------------------
-def safe_parse_list(val):
-    """
-    Safely parse list-like fields in the CSV.
-    
-    Supports:
-        - Valid JSON lists
-        - Python literal lists/dicts
-        - Empty strings
-        - NaN
-    Always returns a list.
-    """
-    if not isinstance(val, str):
-        return []
-
-    s = val.strip()
-    if s == "":
-        return []
-
-    # Try JSON first
-    if s.startswith("[") and "{" in s:
-        try:
-            return json.loads(s)
-        except Exception:
-            pass
-
-    # Try Python literal
-    try:
-        parsed = ast.literal_eval(s)
-        return parsed if isinstance(parsed, list) else []
-    except Exception:
-        return []
+from utils.log_queries import filter_date_range
+from utils.parsing import parse_log_list
 
 
 # -------------------------------------------------------------
@@ -59,7 +24,7 @@ def load_logs():
 
     for col in list_cols:
         if col in df.columns:
-            df[col] = df[col].apply(safe_parse_list)
+            df[col] = df[col].apply(parse_log_list)
 
     return df
 
@@ -88,9 +53,7 @@ default_end = df["date"].max()
 start_date = col1.date_input("Start", default_start)
 end_date = col2.date_input("End", default_end)
 
-# Convert to comparable format
-mask = (df["date"] >= start_date) & (df["date"] <= end_date)
-filtered = df.loc[mask]
+filtered = filter_date_range(df, start_date, end_date)
 
 st.write(f"Showing **{len(filtered)} entries** from **{start_date} → {end_date}**")
 

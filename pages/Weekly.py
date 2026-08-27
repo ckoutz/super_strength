@@ -2,20 +2,19 @@
 
 from __future__ import annotations
 
-import json
-import os
 from datetime import date, timedelta
-from typing import Dict, Any, List, Tuple
+from typing import Dict, Any, List
 
 import streamlit as st
 from streamlit_sortables import sort_items  # pip install streamlit-sortables
 
 from utils.load_json import load_workouts, load_phases
 from utils.get_today_plan import get_today_plan
+from utils.json_store import load_week_overrides, save_week_overrides, week_monday
+from utils.workout_utils import flatten_workouts
 
 WORKOUTS_PATH = "data/workouts.json"
 PHASES_FOLDER = "data/phases"
-WEEK_OVERRIDES_PATH = os.path.join("data", "week_overrides.json")
 
 
 # ---------------------------------------------------------
@@ -25,47 +24,12 @@ workouts_raw = load_workouts(WORKOUTS_PATH)
 phases = load_phases(PHASES_FOLDER)
 
 # Flatten workouts like in main app
-workouts: Dict[str, Dict[str, Any]] = {}
-if isinstance(workouts_raw, dict):
-    for category, group in workouts_raw.items():
-        if isinstance(group, dict):
-            for wid, wdata in group.items():
-                workouts[str(wid)] = wdata
+workouts: Dict[str, Dict[str, Any]] = flatten_workouts(workouts_raw)
 
 
 # ---------------------------------------------------------
-# Helpers for week overrides
+# Helpers for the week view
 # ---------------------------------------------------------
-
-def load_week_overrides() -> Dict[str, Dict[str, List[str]]]:
-    if not os.path.exists(WEEK_OVERRIDES_PATH):
-        return {}
-    try:
-        with open(WEEK_OVERRIDES_PATH, "r") as f:
-            data = json.load(f)
-        # Normalize inner lists
-        for week_start, mapping in data.items():
-            if not isinstance(mapping, dict):
-                continue
-            for dow, v in mapping.items():
-                if isinstance(v, list):
-                    continue
-                data[week_start][dow] = [v]
-        return data
-    except Exception:
-        return {}
-
-
-def save_week_overrides(data: Dict[str, Dict[str, List[str]]]) -> None:
-    os.makedirs(os.path.dirname(WEEK_OVERRIDES_PATH), exist_ok=True)
-    with open(WEEK_OVERRIDES_PATH, "w") as f:
-        json.dump(data, f, indent=2)
-
-
-def week_monday(any_date: date) -> date:
-    """Return Monday of the ISO week containing any_date."""
-    return any_date - timedelta(days=any_date.weekday())
-
 
 def build_week_rows(week_ref: date) -> List[Dict[str, Any]]:
     """

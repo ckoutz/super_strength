@@ -1,8 +1,8 @@
 # utils/manage_overrides.py
 
-import json
-import os
 from datetime import date, timedelta
+
+from utils.json_store import load_json_dict, save_json_file
 
 OVERRIDES_PATH = "data/schedule_overrides.json"
 
@@ -13,20 +13,12 @@ OVERRIDES_PATH = "data/schedule_overrides.json"
 
 def load_overrides() -> dict:
     """Load override map stored as { 'YYYY-MM-DD': { override data } }."""
-    if not os.path.exists(OVERRIDES_PATH):
-        return {}
-    try:
-        with open(OVERRIDES_PATH, "r") as f:
-            data = json.load(f)
-            return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+    return load_json_dict(OVERRIDES_PATH)
 
 
 def save_overrides(data: dict):
     """Write override dictionary back to disk."""
-    with open(OVERRIDES_PATH, "w") as f:
-        json.dump(data, f, indent=2)
+    save_json_file(OVERRIDES_PATH, data)
 
 
 # ---------------------------------------------------------
