@@ -168,7 +168,7 @@ def test_suggest_reps():
 def test_get_hypertrophy_suggestions_end_to_end(tmp_path, monkeypatch):
     log = tmp_path / "training.csv"
     log.write_text(
-            "date,strength_block\n"
+        "date,strength_block\n"
         "2025-01-01,\"[{'exercise_id': 'bench', 'sets': 3, 'reps': 8, 'weight': 100, 'rpe': 6}]\"\n"
         "2025-01-01,\"[{'exercise_id': 'curl', 'sets': 2, 'reps': 12, 'weight': 20, 'rpe': 8}]\"\n"
     )
