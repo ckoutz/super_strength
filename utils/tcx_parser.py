@@ -1,4 +1,3 @@
-import xml.etree.ElementTree as ET
 from datetime import datetime
 
 from defusedxml.ElementTree import parse as safe_xml_parse
